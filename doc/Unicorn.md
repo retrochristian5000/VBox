@@ -4,6 +4,10 @@ Unicorn is an independent CPU emulation project. The fork pins its source as
 a Git submodule in `src/libs/unicorn` for cross-architecture development.
 Normal VirtualBox builds do not build, link, or package Unicorn.
 
+## Prefer existing IEM
+
+For x86 guests on Arm64, first use the [built-in IEM bring-up procedure](IEM-x86-on-Arm.md). Unicorn is an optional reference dependency, not a prerequisite for the existing interpreter or recompiler.
+
 ## Standalone validation
 
 From the repository root, initialize the pinned dependency and build its

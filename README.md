@@ -21,7 +21,8 @@ The basics for building VirtualBox are described on the [build
 instructions](https://www.virtualbox.org/wiki/Build_instructions) page.
 
 For optional cross-architecture development in this fork, see the
-[standalone Unicorn dependency](doc/Unicorn.md).
+[standalone Unicorn dependency](doc/Unicorn.md) and the
+[experimental built-in x86-on-Arm IEM path](doc/IEM-x86-on-Arm.md).
 
 ## Documentation
 
