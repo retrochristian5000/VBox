@@ -1865,26 +1865,13 @@ VMMDECL(uint32_t)       CPUMGetGuestCodeBits(PVMCPU pVCpu)
 
 VMMDECL(DISCPUMODE)     CPUMGetGuestDisMode(PVMCPU pVCpu)
 {
-    CPUM_INT_ASSERT_NOT_EXTRN(pVCpu, CPUMCTX_EXTRN_CR0 | CPUMCTX_EXTRN_EFER | CPUMCTX_EXTRN_RFLAGS | CPUMCTX_EXTRN_CS);
-
-    if (!(pVCpu->cpum.s.Guest.cr0 & X86_CR0_PE))
-        return DISCPUMODE_16BIT;
-
-    if (pVCpu->cpum.s.Guest.eflags.Bits.u1VM)
+    switch (CPUMGetGuestCodeBits(pVCpu))
     {
-        Assert(!(pVCpu->cpum.s.Guest.msrEFER & MSR_K6_EFER_LMA));
-        return DISCPUMODE_16BIT;
+        case 64: return DISCPUMODE_64BIT;
+        case 32: return DISCPUMODE_32BIT;
+        case 16: return DISCPUMODE_16BIT;
+        default: AssertFailedReturn(DISCPUMODE_16BIT);
     }
-
-    CPUMSELREG_LAZY_LOAD_HIDDEN_PARTS(pVCpu, &pVCpu->cpum.s.Guest.cs);
-    if (   pVCpu->cpum.s.Guest.cs.Attr.n.u1Long
-        && (pVCpu->cpum.s.Guest.msrEFER & MSR_K6_EFER_LMA))
-        return DISCPUMODE_64BIT;
-
-    if (pVCpu->cpum.s.Guest.cs.Attr.n.u1DefBig)
-        return DISCPUMODE_32BIT;
-
-    return DISCPUMODE_16BIT;
 }
 
 
@@ -2258,8 +2245,8 @@ VMM_INT_DECL(int) CPUMImportGuestStateOnDemand(PVMCPUCC pVCpu, uint64_t fExtrnIm
                 Assert(rc == VINF_SUCCESS || RT_FAILURE_NP(rc));
                 return rc;
 #else
-                AssertLogRelMsgFailed(("TODO Fetch HM state: %#RX64 vs %#RX64\n", pVCpu->cpum.s.Guest.fExtrn, fExtrnImport));
-                return VINF_SUCCESS;
+                AssertLogRelMsgFailedReturn(("TODO Fetch HM state: %#RX64 vs %#RX64\n", pVCpu->cpum.s.Guest.fExtrn, fExtrnImport),
+                                             VERR_CPUM_IPE_2);
 #endif
             }
             default:

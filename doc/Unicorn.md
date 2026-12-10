@@ -100,6 +100,50 @@ and saved-state definitions; an instruction decoder alone is insufficient.
 Until licensing compatibility and runtime contracts are established, keep
 Unicorn outside the normal kBuild and VBoxVMM link paths.
 
+## CPUM integration audit
+
+- `include/VBox/vmm/cpumctx.h` selects a guest architecture-specific
+  context at compile time. Do not reinterpret the x86 context as an Arm
+  context or serialize its native layout as an external protocol.
+- `CPUMGetGuestCodeBits` is the existing source for 16/32/64-bit code
+  width. `CPUMGetGuestDisMode` now delegates to it rather than maintaining
+  a second copy of the mode decision. Real mode, virtual 8086 mode and
+  16-bit protected code share a width but not segmentation semantics.
+  Likewise, compatibility mode is not 64-bit code merely because EFER.LMA
+  is set.
+- `CPUMImportGuestStateOnDemand` imports externally owned state on the
+  owning EMT. Ring-3 requests for HM-owned state now return an error
+  instead of success without importing it. The caller must propagate
+  failures before inspecting registers or executing guest instructions.
+- All four x86 keeper encodings in `CPUMCTX_EXTRN_KEEPER_MASK` are already
+  assigned (invalid, HM, NEM, REM). Do not reuse REM or add a fifth value
+  to the existing two-bit field. Keep initial experimental execution
+  state local to CPUM at every backend boundary.
+- Use explicit-width register mapping. A 16-bit instruction write preserves
+  the upper register bits; a 32-bit instruction write in 64-bit mode
+  zero-extends. CPUM's legacy 32-bit register setters are not a general
+  instruction-write implementation and do not import all external state.
+- Export architectural flags only, and merge supported changes into CPUM
+  without destroying its reserved RFLAGS cookie, interrupt-inhibit bits,
+  or pending debug state. Do not copy raw EFLAGS or an entire CPUMCTX
+  into Unicorn. Preserve the hidden segment base, limit and attributes
+  independently of the visible selector (especially the x86 reset vector).
+- Control-register, MSR and CPUID state require separate handling. CR0/CR4
+  setters track paging-related changes and CR0.WP notifies PGM; raw stores
+  bypass those effects. Guest CPUID must reflect the emulated CPU model,
+  not the host ISA or unverified Unicorn capabilities.
+
+The standalone test now also checks architectural partial-register writes
+and CPU context save/restore in all three x86 modes. These are Unicorn
+reference checks only: they do not validate CPUM itself or VBox saved-state
+compatibility. A Unicorn CPU snapshot is not a VM snapshot; memory and
+device state must be managed separately.
+
+Before enabling a backend, add CPUM-side regression tests for the code
+width decision (real, v86, protected 16/32, compatibility 16/32 and long
+64), failed imports, register merge and flag preservation. Exercise the
+same matrix on amd64 and arm64 hosts.
+
 ## References
 
 - [Unicorn release 2.1.4](https://github.com/unicorn-engine/unicorn/releases/tag/2.1.4)
