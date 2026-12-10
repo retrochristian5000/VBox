@@ -1,0 +1,38 @@
+# kBuild host bootstrap
+
+The Git submodule stores the kBuild project at `kBuild/`, with its
+runtime data and platform binaries under `kBuild/kBuild/`.
+The configure script recognizes both the repository root and the runtime
+data directory. It probes `kmk --version` and `kmk_ash -c 'exit 0'` from
+the actual host platform directory; a target architecture is not the
+architecture of the build tools.
+
+On native macOS and Linux hosts, normal `./configure` (or
+`python3 configure.py`) initializes the bundled submodule if absent and
+builds it from its existing `bootstrap.gmk` if the bundled tools do not
+run. It uses the pinned submodule, not a remote branch tip. Working
+prebuilt tools are reused. An explicit `--with-kbuild-path` or
+`KBUILD_PATH` selects an existing installation and is never rebuilt
+automatically.
+
+The upstream bootstrap requires GNU make, a native C/C++ toolchain and
+Autotools (including autoreconf, automake and their required helper tools).
+On macOS, install the Xcode command-line tools and make the Autotools
+available on PATH. Configure resolves the active macOS SDK with xcrun
+rather than assuming an old SDK directory exists. The bootstrap uses
+release host tools, runs stage1 before stage2, and does not inherit the
+VBox cross-target settings.
+
+The upstream bootstrap writes generated config headers, build stamps and
+host binaries inside the kBuild submodule. These are local build products;
+inspect submodule status before committing and do not commit generated
+binaries or force-reset local changes. Existing bootstrap stamps may need
+manual review if a previous interrupted installation left missing tools.
+No system-wide installation is performed.
+
+Windows and other hosts retain detection-only behavior. If bootstrap
+fails, configure reports the failure and does not proceed with missing
+tools. The source-bootstrap path is not a substitute for the other VBox
+build dependencies.
+
+Reference: [pinned kBuild bootstrap.gmk](https://github.com/VirtualBox/kbuild/blob/796fb76dfbe4f806d37d30ac0ac1a05ef9f425ff/bootstrap.gmk).

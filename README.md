@@ -20,6 +20,8 @@ specific to the operating system on which you want to run it.
 The basics for building VirtualBox are described on the [build
 instructions](https://www.virtualbox.org/wiki/Build_instructions) page.
 
+For Git checkouts, see the [kBuild host bootstrap](doc/kBuild-bootstrap.md).
+
 For optional cross-architecture development in this fork, see the
 [standalone Unicorn dependency](doc/Unicorn.md) and the
 [experimental built-in x86-on-Arm IEM path](doc/IEM-x86-on-Arm.md).

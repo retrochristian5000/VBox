@@ -2615,37 +2615,96 @@ class ToolCheck(CheckBase):
 
     def checkCallback_kBuild(self):
         """
-        Checks for kBuild stuff and sets the paths.
+        Finds host kBuild tools, bootstrapping the bundled source when needed.
         """
+        sPathOverride = self.sRootPath or g_oEnv['KBUILD_PATH'];
+        sSource = os.path.join(g_sScriptPath, 'kBuild');
+        sHostBin = f'{g_enmHostOS}.{g_enmHostArch}';
+        fCanBootstrap = (not sPathOverride
+                         and g_enmHostOS in (BuildTarget.DARWIN, BuildTarget.LINUX));
 
-        #
-        # Git submodules can only mirror whole repositories, not sub directories,
-        # meaning that kBuild is residing a level deeper than with svn externals.
-        #
-        fFound = False;
+        def findData(sRoot):
+            """Accept an installed data directory or the Git repository root."""
+            for sCandidate in (sRoot, os.path.join(sRoot, 'kBuild')):
+                if all(os.path.isfile(os.path.join(sCandidate, sFile))
+                       for sFile in ('footer.kmk', 'header.kmk', 'rules.kmk')):
+                    return os.path.abspath(sCandidate);
+            return None;
 
-        sPath = self.sRootPath;
-        if not sPath:
-            sPath = g_oEnv['KBUILD_PATH'];
-        if not sPath:
-            sPath = os.path.join(g_sScriptPath, 'kBuild');
+        def checkTools(sData):
+            """Require runnable host tools, not a truthy checkWhich tuple."""
+            if not sData:
+                return None;
+            sBin = os.path.join(sData, 'bin', sHostBin);
+            for sName, asArgs in (('kmk', ['--version']), ('kmk_ash', ['-c', 'exit 0'])):
+                sExe = os.path.join(sBin, sName + getExeSuff(g_enmHostOS));
+                if not os.path.isfile(sExe) or not os.access(sExe, os.X_OK):
+                    return None;
+                try:
+                    oProc = subprocess.run([sExe] + asArgs, stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15);
+                    if oProc.returncode != 0:
+                        return None;
+                except (OSError, subprocess.SubprocessError):
+                    return None;
+            return sBin;
 
-        if sPath:
-            sPathBin = os.path.join(sPath, 'bin', self.enmBuildTarget + "." + self.enmBuildArch);
-            if pathExists(sPathBin):
-                if  checkWhich('kmk', 'kBuild kmk', sPathBin) \
-                and checkWhich('kmk_ash', 'kBuild kmk_ash', sPathBin) \
-                and isFile(os.path.join(sPath, 'footer.kmk')) \
-                and isFile(os.path.join(sPath, 'header.kmk')) \
-                and isFile(os.path.join(sPath, 'rules.kmk')):
-                    g_oEnv.set('KBUILD_PATH', sPath);
-                    self.sCmdPath = sPathBin;
-                    fFound = True;
+        sData = findData(os.path.abspath(sPathOverride or sSource));
+        if not sData and fCanBootstrap and not os.path.isfile(os.path.join(sSource, 'bootstrap.gmk')):
+            if not os.path.exists(os.path.join(g_sScriptPath, '.git')):
+                self.printError('Bundled kBuild sources are missing; initialize the kBuild submodule');
+                return False;
+            self.print('Initializing the pinned kBuild submodule ...');
+            try:
+                subprocess.run(['git', 'submodule', 'update', '--init', '--', 'kBuild'],
+                               cwd=g_sScriptPath, check=True);
+            except (OSError, subprocess.SubprocessError) as ex:
+                self.printError(f'Failed to initialize kBuild: {ex}');
+                return False;
+            sData = findData(sSource);
 
-        if not fFound:
-            self.printError('No suitable kBuild path found, giving up');
+        sBin = checkTools(sData);
+        if not sBin and fCanBootstrap and sData and os.path.isfile(os.path.join(sSource, 'bootstrap.gmk')):
+            self.print(f'Bootstrapping kBuild for {sHostBin} ...');
+            # The bootstrap builds host tools, independently of the VBox target.
+            oBootstrapEnv = {sKey: sVal for sKey, sVal in os.environ.items()
+                             if not sKey.startswith(('KBUILD_', 'BUILD_', 'PATH_KBUILD'))
+                             and sKey not in ('AUTOCFG', 'PATH_OUT', 'PATH_OUT_BASE', 'PATH_INS',
+                                              'MAKEFLAGS', 'MFLAGS', 'MAKEOVERRIDES', 'NIX_INSTALL_DIR')};
+            oBootstrapEnv.update(KBUILD_HOST=g_enmHostOS, KBUILD_HOST_ARCH=g_enmHostArch,
+                                 KBUILD_HOST_CPU='blend', KBUILD_TARGET=g_enmHostOS,
+                                 KBUILD_TARGET_ARCH=g_enmHostArch, KBUILD_TARGET_CPU='blend',
+                                 KBUILD_TYPE='release', KBUILD_PATH=sData);
+            try:
+                if g_enmHostOS == BuildTarget.DARWIN:
+                    oSdk = subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          universal_newlines=True, check=True);
+                    sSdk = oSdk.stdout.strip();
+                    if not os.path.isdir(sSdk):
+                        self.printError(f'Invalid macOS SDK for kBuild: {sSdk}');
+                        return False;
+                    oBootstrapEnv['KBUILD_MACOSX_SDK'] = sSdk;
+                sMake = shutil.which('gmake') or shutil.which('make');
+                if not sMake:
+                    self.printError('GNU make is required to bootstrap kBuild');
+                    return False;
+                # The upstream stages share generated files. Run them in order.
+                subprocess.run([sMake, '-j1', '-f', 'bootstrap.gmk', 'stage1', 'stage2'],
+                               cwd=sSource, env=oBootstrapEnv, check=True);
+            except (OSError, subprocess.SubprocessError) as ex:
+                self.printError(f'kBuild bootstrap failed: {ex}');
+                return False;
+            sBin = checkTools(sData);
 
-        return fFound;
+        if not sBin:
+            self.printError(f'No runnable kBuild tools for {sHostBin}; check the source bootstrap or --with-kbuild-path');
+            return False;
+
+        g_oEnv.set('KBUILD_PATH', sData);
+        g_oEnv.set('KBUILD_BIN_PATH', sBin);
+        self.sCmdPath = sBin;
+        return True;
 
     def checkCallback_NASM(self):
         """
@@ -3695,7 +3754,7 @@ rem\n""");
     w.write('PATH_OUT_BASE');
 
     if g_oEnv['KBUILD_PATH']:
-        oEnv.prependPath('PATH', os.path.join(g_oEnv['KBUILD_PATH'], 'bin', f'{enmBuildTarget}.{enmBuildArch}'));
+        oEnv.prependPath('PATH', os.path.join(g_oEnv['KBUILD_PATH'], 'bin', f'{g_enmHostOS}.{g_enmHostArch}'));
     w.write('PATH');
 
     # Legacy - remove?
@@ -3789,9 +3848,89 @@ def testMain():
                         print(f"Test {idx}: Unique found files: {aPaths}");
                         self.assertIn(aCurResFile['found_path'], curTst.asExpected);
 
+    class tstKBuildBootstrap(unittest.TestCase):
+        """Exercise configure's kBuild selection without compiling or downloading."""
+        def setUp(self):
+            self.oTmp = tempfile.TemporaryDirectory();
+            self.addCleanup(self.oTmp.cleanup);
+            self.sSource = os.path.join(self.oTmp.name, 'kBuild');
+            self.sData = os.path.join(self.sSource, 'kBuild');
+            self.sBin = os.path.join(self.sData, 'bin', 'linux.arm64');
+            os.makedirs(self.sBin);
+            for sName in ('footer.kmk', 'header.kmk', 'rules.kmk'):
+                with open(os.path.join(self.sData, sName), 'w'):
+                    pass;
+            with open(os.path.join(self.sSource, 'bootstrap.gmk'), 'w'):
+                pass;
+            self.oTool = ToolCheck('kbuild');
+            self.oTool.sRootPath = None;
+            self.oEnv = {};
+            for sName, oValue in (('g_sScriptPath', self.oTmp.name),
+                                  ('g_enmHostOS', BuildTarget.LINUX),
+                                  ('g_enmHostArch', BuildArch.ARM64),
+                                  ('g_oEnv', None)):
+                if sName == 'g_oEnv':
+                    oValue = mock.MagicMock();
+                    oValue.__getitem__.side_effect = self.oEnv.get;
+                    oValue.set.side_effect = self.oEnv.__setitem__;
+                oPatch = mock.patch.dict(globals(), {sName: oValue});
+                oPatch.start();
+                self.addCleanup(oPatch.stop);
+            self.oTool.printError = mock.Mock();
+
+        def installTools(self):
+            """Create executable placeholders; subprocess calls are mocked."""
+            for sName in ('kmk', 'kmk_ash'):
+                sPath = os.path.join(self.sBin, sName);
+                with open(sPath, 'w'):
+                    pass;
+                os.chmod(sPath, 0o700);
+
+        def testExistingNestedTools(self):
+            """The Git root resolves to its nested data and host bin path."""
+            self.installTools();
+            with mock.patch('subprocess.run', return_value=mock.Mock(returncode=0)) as oRun:
+                self.assertTrue(self.oTool.checkCallback_kBuild());
+            self.assertEqual(self.oEnv['KBUILD_PATH'], self.sData);
+            self.assertEqual(self.oEnv['KBUILD_BIN_PATH'], self.sBin);
+            self.assertEqual(oRun.call_count, 2);
+
+        def testMissingToolsBootstrap(self):
+            """Missing tools trigger exactly one native host bootstrap."""
+            def run(asCmd, **kwargs):
+                if '-f' in asCmd:
+                    self.assertEqual(asCmd[1:], ['-j1', '-f', 'bootstrap.gmk', 'stage1', 'stage2']);
+                    self.assertEqual(kwargs['cwd'], self.sSource);
+                    self.assertEqual(kwargs['env']['KBUILD_TARGET_ARCH'], 'arm64');
+                    self.assertNotIn('KBUILD_BIN_PATH', kwargs['env']);
+                    self.installTools();
+                return mock.Mock(returncode=0);
+            with mock.patch('subprocess.run', side_effect=run) as oRun, \
+                 mock.patch('shutil.which', return_value='/usr/bin/gmake'), \
+                 mock.patch.dict(os.environ, {'KBUILD_TARGET_ARCH': 'amd64', 'KBUILD_BIN_PATH': '/old/bin'}):
+                self.assertTrue(self.oTool.checkCallback_kBuild());
+            self.assertEqual(oRun.call_count, 3);
+            self.assertEqual(self.oEnv['KBUILD_BIN_PATH'], self.sBin);
+
+        def testExplicitMissingTools(self):
+            """Never modify an explicitly selected installation."""
+            self.oTool.sRootPath = self.sSource;
+            with mock.patch('subprocess.run') as oRun:
+                self.assertFalse(self.oTool.checkCallback_kBuild());
+            oRun.assert_not_called();
+            self.assertNotIn('KBUILD_PATH', self.oEnv);
+
+        def testBootstrapFailure(self):
+            """A failed bootstrap must not publish an invalid tool path."""
+            with mock.patch('subprocess.run', side_effect=subprocess.CalledProcessError(2, 'gmake')), \
+                 mock.patch('shutil.which', return_value='/usr/bin/gmake'):
+                self.assertFalse(self.oTool.checkCallback_kBuild());
+            self.assertNotIn('KBUILD_PATH', self.oEnv);
+
     oTstSuite = unittest.TestSuite();
     oTstSuite.addTests(unittest.TestLoader().loadTestsFromTestCase(tstGetVersionFromString));
     oTstSuite.addTests(unittest.TestLoader().loadTestsFromTestCase(tstFindFiles));
+    oTstSuite.addTests(unittest.TestLoader().loadTestsFromTestCase(tstKBuildBootstrap));
     oTstSuiteRes = unittest.TextTestRunner(verbosity=2).run(oTstSuite);
     return 0 if oTstSuiteRes.wasSuccessful() else 1;
 
