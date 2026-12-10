@@ -1,5 +1,24 @@
 # kBuild host bootstrap
 
+## One-command build
+
+On macOS and Linux, run `./build.sh` from the source checkout. The wrapper
+configures the tree, loads `env.sh`, and runs the exact host `kmk` binary
+from `KBUILD_BIN_PATH`. It uses root-level `env.sh` and `AutoConfig.kmk`;
+custom locations for these two files require manual configuration.
+
+Use `./build.sh --build-debug -- -j4` for a debug build with four jobs, or
+`./build.sh --reuse-config -- -j4` to skip configuration after a successful
+setup. Reuse is explicit: reconfigure after changing toolchains, SDKs or
+configuration options. The wrapper stops on configuration failures and
+preserves the build command's exit status. It does not install packages,
+clean outputs, modify LocalConfig.kmk, or update remote dependency pins.
+
+The shell wrapper smoke tests can be run with `./tools/test-build.sh`.
+They use temporary mock executables, not a full VirtualBox build.
+
+## Bundled kBuild
+
 The Git submodule stores the kBuild project at `kBuild/`, with its
 runtime data and platform binaries under `kBuild/kBuild/`.
 The configure script recognizes both the repository root and the runtime

@@ -3289,19 +3289,14 @@ class EnvFileWriter(EnvMgrWriter):
         """
         Writes an environment variable appropriate for the platform.
         """
-        if sKey not in self.oEnvMgr.env:
-            if g_fDebug:
-                printVerbose(1, f'Key {sKey} does not exist (yet)');
-            if isinstance(oVal, list):
-                sValStr = ' '.join(map(str, oVal));
-            else:
-                sValStr = str(oVal);
-            super().write_raw(f"{self.sKeyword} {sKey}={sValStr}");
+        if oVal is None:
+            oVal = self.oEnvMgr[sKey];
+        if oVal is None:
             return;
-
-        if  sKey in self.oEnvMgr.env \
-        and sKey is not None:
-            super().write_raw(f"{self.sKeyword} {sKey}={oVal if oVal else self.oEnvMgr[sKey]}");
+        sValStr = ' '.join(map(str, oVal)) if isinstance(oVal, list) else str(oVal);
+        if self.enmBuildTarget != BuildTarget.WINDOWS:
+            sValStr = shlex.quote(sValStr);
+        super().write_raw(f"{self.sKeyword} {sKey}={sValStr}");
 
     def write_all(self, asPrefixInclude = None, asPrefixExclude = None):
         """
@@ -3766,7 +3761,7 @@ rem\n""");
     w.write('KBUILD_DEVTOOLS');
     w.write('PATH_OUT_BASE');
     if enmBuildTarget == BuildTarget.DARWIN and oEnv['DEVELOPER_DIR']:
-        w.write('DEVELOPER_DIR', shlex.quote(oEnv['DEVELOPER_DIR']));
+        w.write('DEVELOPER_DIR');
 
     if g_oEnv['KBUILD_PATH']:
         oEnv.prependPath('PATH', os.path.join(g_oEnv['KBUILD_PATH'], 'bin', f'{g_enmHostOS}.{g_enmHostArch}'));

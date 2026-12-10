@@ -20,7 +20,22 @@ specific to the operating system on which you want to run it.
 The basics for building VirtualBox are described on the [build
 instructions](https://www.virtualbox.org/wiki/Build_instructions) page.
 
-For Git checkouts, see the [kBuild host bootstrap](doc/kBuild-bootstrap.md).
+For Git checkouts on macOS and Linux, configure and build with:
+
+```sh
+./build.sh
+```
+
+The wrapper uses the existing configure and kBuild machinery. Configuration
+options precede `--`; kBuild arguments follow it. For example:
+
+```sh
+./build.sh --build-debug -- -j4
+./build.sh --reuse-config -- -j4
+```
+
+See the [kBuild host bootstrap](doc/kBuild-bootstrap.md) for prerequisites
+and details. Use the native build instructions for Windows.
 
 For optional cross-architecture development in this fork, see the
 [standalone Unicorn dependency](doc/Unicorn.md) and the
