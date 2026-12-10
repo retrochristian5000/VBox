@@ -3019,6 +3019,10 @@ static int cpumR3CpuIdReadConfig(PVM pVM, PCPUMCPUIDCONFIG pConfig, PCFGMNODE pC
                                 ? true
                                 : fNestedPagingAndFullGuestExec);
     uint64_t const fXStateHostMask = pVM->cpum.s.fXStateHostMask;
+#elif defined(RT_ARCH_ARM64)
+    /* Use the emulated x86 state mask initialized by CPUMR3Init. */
+    uint64_t const fXStateHostMask = pVM->cpum.s.fXStateHostMask;
+    bool const     fMayHaveXSave   = (fXStateHostMask & (XSAVE_C_X87 | XSAVE_C_SSE)) == (XSAVE_C_X87 | XSAVE_C_SSE);
 #else
     bool const     fMayHaveXSave   = true;
     uint64_t const fXStateHostMask = XSAVE_C_YMM | XSAVE_C_SSE | XSAVE_C_X87;

@@ -95,6 +95,47 @@ If it was absent before the test, remove it:
 VBoxManage setextradata global VBoxInternal2/EnableX86OnArm
 ```
 
+## CPUM state baseline
+
+The x86 guest state is distinct from Arm64 host state. In
+[CPUMR3.cpp](../src/VBox/VMM/VMMR3/CPUMR3.cpp), the Arm64 software
+execution path initializes the supported x86 extended-state mask with x87
+and SSE only. The CPUID configuration in
+[CPUMR3CpuId-x86.cpp](../src/VBox/VMM/VMMR3/target-x86/CPUMR3CpuId-x86.cpp)
+now uses that same mask on Arm64 instead of assuming YMM support.
+The existing ISA-extension configuration helper disables AVX, AVX2, FMA
+and F16C when YMM state is unavailable, even if requested as forced.
+XSAVE remains eligible when both mandatory state components are present;
+the selected guest profile and existing CPUID sanitization still apply.
+
+Validate this on a fresh, disposable x86 VM before starting an OS:
+
+- Inspect the `cpumguest` and `cpuid` debugger information at reset;
+  distinguish the visible CS selector from its hidden base and the
+  instruction offset. The current x86 reset initializes CS=0xf000,
+  hidden CS base=0xffff0000 and EIP=0xfff0 (linear address 0xfffffff0).
+- Check CR0.PE, CR0.PG and EFER.LMA are clear at reset, the architectural
+  RFLAGS value has bit 1 set, and the initial x87 control word is 0x037f.
+  Do not mistake the internal RFLAGS cookie for architectural state.
+- With an XSAVE-capable guest profile, check CPUID leaf 0xd subleaf 0
+  advertises x87/SSE but not YMM while the current Arm64 mask is in use;
+  at reset XCR0 is initialized to x87. Check CPUID leaf 1 ECX AVX/FMA/F16C
+  and leaf 7 subleaf 0 EBX AVX2 are clear, including when the corresponding
+  ISA-extension settings request forced enablement.
+- Compare interpreter, threaded and native recompilation against the
+  same guest state. Do not change CPU profiles between these tests.
+- Repeat feature checks on amd64 as a regression baseline. The amd64
+  capability selection is unchanged by this correction.
+
+Reset-state initialization, legacy register setters, guest vendor
+initialization and saved-state CPUID compatibility require further
+review. In particular the saved-state loader currently relaxes strict
+host CPUID comparison on Arm64; do not use a saved x86 VM state from a
+different host as the initial bring-up test.
+
+These are source-derived expectations and a runtime regression checklist,
+not results from a completed VM run.
+
 ## Development order
 
 1. Establish an interpreter-only firmware baseline, then test controlled
