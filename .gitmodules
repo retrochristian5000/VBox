@@ -1,3 +1,7 @@
 [submodule "kBuild"]
  path = kBuild
  url = https://github.com/VirtualBox/kbuild.git
+
+[submodule "src/libs/unicorn"]
+ path = src/libs/unicorn
+ url = https://github.com/unicorn-engine/unicorn.git

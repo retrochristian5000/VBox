@@ -20,6 +20,9 @@ specific to the operating system on which you want to run it.
 The basics for building VirtualBox are described on the [build
 instructions](https://www.virtualbox.org/wiki/Build_instructions) page.
 
+For optional cross-architecture development in this fork, see the
+[standalone Unicorn dependency](doc/Unicorn.md).
+
 ## Documentation
 
 The [VirtualBox User
