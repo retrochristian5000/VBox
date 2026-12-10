@@ -23,6 +23,34 @@ rather than assuming an old SDK directory exists. The bootstrap uses
 release host tools, runs stage1 before stage2, and does not inherit the
 VBox cross-target settings.
 
+## Apple developer tools
+
+Configure accepts the full Xcode app, its `Contents/Developer` directory,
+or standalone Command Line Tools. It prefers `--with-xcode-path` or
+`DEVELOPER_DIR`, then the active `xcode-select -p` directory, followed by
+standard installation locations. The selected directory is passed to
+`xcrun` for discovery of Clang, Clang++, ld, ar, ranlib and the macOS SDK.
+It is carried into the kBuild bootstrap and generated `env.sh`.
+Standalone Command Line Tools do not require `xcodebuild`; full Xcode
+version discovery is separate from tool discovery. A version-query warning
+may indicate unfinished first-launch setup or an unaccepted license.
+No system-wide developer selection or license acceptance is performed.
+
+For a specific installation:
+
+```sh
+./configure --with-xcode-path=/Applications/Xcode.app
+# or select standalone CLT for this invocation only:
+DEVELOPER_DIR=/Library/Developer/CommandLineTools ./configure
+```
+
+Use `--with-macos-sdk-path` or `--with-macossdk-path` to explicitly
+select an SDK directory. An explicit `--with-clang-path` selects an
+alternate compiler directory for configure's C/C++ checks.
+
+References: [Apple developer tool selection](https://developer.apple.com/documentation/xcode/configuring-command-line-tools-settings)
+and [Installing Command Line Tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/).
+
 The upstream bootstrap writes generated config headers, build stamps and
 host binaries inside the kBuild submodule. These are local build products;
 inspect submodule status before committing and do not commit generated

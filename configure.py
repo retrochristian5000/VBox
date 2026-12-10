@@ -484,6 +484,19 @@ def stripPrefixFromWhitespaceSeparatedString(s, p):
     """
     return ' '.join([stripPrefix(str(i), p) for i in s.split()]);
 
+def queryMacOSTool(asArgs, oEnv = None):
+    """Run an Apple developer tool query without changing the global selection."""
+    try:
+        oProc = subprocess.run(asArgs, env=oEnv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               universal_newlines=True, timeout=30);
+        if oProc.returncode == 0:
+            return oProc.stdout.strip();
+        printVerbose(1, f"{asArgs[0]}: {oProc.stderr.strip()}");
+    except (OSError, subprocess.SubprocessError) as ex:
+        printVerbose(1, f"{asArgs[0]}: {ex}");
+    return None;
+
+
 def checkWhich(sCmdName, sToolDesc = None, sCustomPath = None, asVersionSwitches = None, fMultiline = False):
     """
     Helper to check for a command in PATH or custom path.
@@ -2270,57 +2283,28 @@ class ToolCheck(CheckBase):
 
     def checkCallback_MacOSSDK(self):
         """
-        Checks for the macOS SDK.
+        Finds the macOS SDK for the selected developer installation.
         """
-
-        sPath = None;
-        if self.sRootPath:
-            sPath = self.sRootPath;
-        else:
-            asPath = [ '/Library/Developer/CommandLineTools/SDKs' ];
-            oPattern = re.compile(r'MacOSX(\d+)\.(\d+)\.sdk');
-            tupleVer = None;
-            for sCurPath in asPath:
-                if not sCurPath:
-                    continue;
-                try:
-                    # Check for an SDK which is not too old.
-                    for sCurDir in os.listdir(sCurPath):
-                        if oPattern.match(sCurDir):
-                            tupleCur = tuple(map(int, oPattern.match(sCurDir).groups()));
-                            if tupleCur:
-                                # Set as a baseline for the host; for macOS guests we at least need 10.4.4 (on Intel/x86).
-                                # Choose the oldest SDK we find to provide maximum compatibility.
-                                if not tupleVer:
-                                    tupleVer = tupleCur;
-                                elif tupleVer > tupleCur:
-                                    tupleVer = tupleCur;
-                                sPath = os.path.join(sCurPath, sCurDir);
-                except FileNotFoundError as ex:
-                    self.printError(f'{ex}');
-
-            if tupleVer:
-                if tupleVer < (10, 4):
-                    self.printWarn(1, f"Found SDK {'.'.join(str(x) for x in tupleVer)} which might be too old for the macOS Guest Additions (< 10.4.4)");
-                if tupleVer < (11, 0):
-                    self.printWarn(1, f"Found SDK {'.'.join(str(x) for x in tupleVer)} which might be too old (< 11.0)");
-
-        if  sPath \
-        and isDir(sPath):
-            self.sCmdPath = sPath;
-            # Check the .plist file if this is a valid SDK directory.
-            import plistlib; # Since Python 3.4.
-            with open(os.path.join(self.sCmdPath, 'SDKSettings.plist'), 'rb') as fh:
-                plistData = plistlib.load(fh);
-            if plistData:
-                self.sVer = plistData.get('Version');
+        sPath = self.sRootPath or g_oArgs.config_macos_sdk_path;
+        if not sPath:
+            sPath = queryMacOSTool(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'], g_oEnv.env);
+        if sPath and os.path.isdir(sPath):
+            self.sCmdPath = os.path.abspath(sPath);
+            import plistlib;
+            try:
+                with open(os.path.join(self.sCmdPath, 'SDKSettings.plist'), 'rb') as fh:
+                    self.sVer = plistlib.load(fh).get('Version');
+            except (OSError, ValueError, plistlib.InvalidFileException) as ex:
+                self.printVerbose(1, f"Cannot read SDK settings: {ex}");
             if self.sVer:
                 g_oEnv.set('VBOX_PATH_MACOSX_SDK', self.sCmdPath);
+                g_oEnv.set('VBOX_PATH_MACOSX_SDK_ROOT', os.path.dirname(self.sCmdPath));
                 self.print(f"Using SDK {self.sVer} at '{self.sCmdPath}'");
                 return True;
 
-        self.printError('MacOS SDK not found or invalid directory specified');
+        self.printError('macOS SDK not found or invalid directory specified');
         return False;
+
 
     def checkCallback_WinVisualCPP(self):
         """
@@ -2677,7 +2661,9 @@ class ToolCheck(CheckBase):
                                  KBUILD_TYPE='release', KBUILD_PATH=sData);
             try:
                 if g_enmHostOS == BuildTarget.DARWIN:
-                    oSdk = subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'],
+                    if g_oEnv['DEVELOPER_DIR']:
+                        oBootstrapEnv['DEVELOPER_DIR'] = g_oEnv['DEVELOPER_DIR'];
+                    oSdk = subprocess.run(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'], env=oBootstrapEnv,
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                           universal_newlines=True, check=True);
                     sSdk = oSdk.stdout.strip();
@@ -2720,19 +2706,33 @@ class ToolCheck(CheckBase):
 
     def checkCallback_clang(self):
         """
-        Checks for clang.
+        Finds C and C++ compilers from the selected macOS developer tools.
         """
-        self.sCmdPath, self.sVer = checkWhich('clang-20');
-        if not self.sCmdPath:
-            self.sCmdPath, self.sVer = checkWhich('clang');
+        if self.enmBuildTarget == BuildTarget.DARWIN and not self.sRootPath:
+            sCC = queryMacOSTool(['/usr/bin/xcrun', '--sdk', 'macosx', '--find', 'clang'], g_oEnv.env);
+            sCXX = queryMacOSTool(['/usr/bin/xcrun', '--sdk', 'macosx', '--find', 'clang++'], g_oEnv.env);
+            if not all(sTool and os.path.isfile(sTool) and os.access(sTool, os.X_OK) for sTool in (sCC, sCXX)):
+                self.printError('Selected developer installation has no usable clang/clang++ pair');
+                return False;
+            sVersion = queryMacOSTool([sCXX, '--version'], g_oEnv.env);
+            if not sVersion:
+                self.printError('Selected clang++ failed its version query');
+                return False;
+            self.sCmdPath, self.sVer = sCXX, sVersion.splitlines()[0];
+        else:
+            sCC, _ = checkWhich('clang-20', sCustomPath=self.sRootPath);
+            if not sCC:
+                sCC, _ = checkWhich('clang', sCustomPath=self.sRootPath);
+            sCXX, self.sVer = checkWhich('clang++', sCustomPath=self.sRootPath);
+            self.sCmdPath = sCXX;
+            if not sCC or not sCXX:
+                return False;
 
-        if  self.sCmdPath \
-        and self.enmBuildTarget == BuildTarget.DARWIN:
-            g_oArgs.config_c_compiler   = self.sCmdPath;
-            self.sCmdPath, self.sVer = checkWhich('clang++');
-            g_oArgs.config_cpp_compiler = self.sCmdPath;
+        if self.enmBuildTarget == BuildTarget.DARWIN:
+            g_oArgs.config_c_compiler = sCC;
+            g_oArgs.config_cpp_compiler = sCXX;
+        return True;
 
-        return True if self.sCmdPath else False;
 
     def checkCallback_gcc(self):
         """
@@ -3002,42 +3002,55 @@ int main()
 
     def checkCallback_XCode(self):
         """
-        Checks for Xcode and Command Line Tools on macOS.
+        Finds a usable Xcode or standalone Command Line Tools installation.
         """
+        sExplicit = self.sRootPath or g_oEnv['DEVELOPER_DIR'];
+        if sExplicit:
+            asCandidates = [sExplicit];
+        else:
+            sActive = queryMacOSTool(['/usr/bin/xcode-select', '-p']);
+            asCandidates = ([sActive] if sActive else []) + [
+                '/Applications/Xcode.app', '/Library/Developer/CommandLineTools'
+            ] + sorted(glob.glob('/Applications/Xcode*.app'));
 
-        asPathsToCheck = [];
-        if self.sRootPath:
-            asPathsToCheck.append(self.sRootPath);
+        asSeen = [];
+        for sRoot in asCandidates:
+            sRoot = os.path.abspath(os.path.expanduser(sRoot));
+            if sRoot.endswith('.app'):
+                sRoot = os.path.join(sRoot, 'Contents', 'Developer');
+            if sRoot in asSeen or not os.path.isdir(sRoot):
+                continue;
+            asSeen.append(sRoot);
+            oEnv = g_oEnv.env.copy();
+            oEnv['DEVELOPER_DIR'] = sRoot;
+            asTools = [queryMacOSTool(['/usr/bin/xcrun', '--sdk', 'macosx', '--find', sName], oEnv)
+                       for sName in ('clang', 'clang++', 'ld', 'ar', 'ranlib')];
+            if not all(sTool and os.path.isfile(sTool) and os.access(sTool, os.X_OK) for sTool in asTools):
+                self.printVerbose(1, f"Incomplete developer tools at '{sRoot}'");
+                continue;
 
-        #
-        # Detect Xcode.
-        #
-        try:
-            oProc = subprocess.run([ 'xcode-select', '-p' ], capture_output = True, check = False, universal_newlines = True)
-            if oProc.returncode == 0:
-                asPathsToCheck.extend([ oProc.stdout.strip() ]);
-        except subprocess.SubprocessError:
-            pass;
+            # xcodebuild is part of full Xcode, not the standalone CLT package.
+            sXcodeBuild = os.path.join(sRoot, 'usr', 'bin', 'xcodebuild');
+            if os.path.isfile(sXcodeBuild):
+                sVersion = queryMacOSTool([sXcodeBuild, '-version'], oEnv);
+                if not sVersion:
+                    self.printWarn(f"Xcode version query failed at '{sRoot}'; check first-launch setup and license");
+                self.sVer = sVersion.splitlines()[0] if sVersion else None;
+                self.print(f"Using Xcode developer tools at '{sRoot}'");
+            else:
+                sVersion = queryMacOSTool([asTools[0], '--version'], oEnv);
+                self.sVer = sVersion.splitlines()[0] if sVersion else None;
+                self.print(f"Using standalone command-line developer tools at '{sRoot}'");
 
-        fRc = False;
+            g_oEnv.set('DEVELOPER_DIR', sRoot);
+            g_oEnv.set('VBOX_PATH_MACOSX_DEVEL_ROOT', sRoot);
+            g_oEnv.set('VBOX_WITH_EVEN_NEWER_XCODE', '1');
+            self.sCmdPath = sRoot;
+            return True;
 
-        for sPathCur in asPathsToCheck:
-            if isDir(sPathCur):
-                sPathClang = os.path.join(sPathCur, 'usr/bin/clang');
-                self.printVerbose(1, f"Checking for CommandLineTools at '{sPathCur}'");
-                if isFile(sPathClang):
-                    self.printVerbose(1, f"Found CommandLineTools at '{sPathCur}'");
-                    fRc = True;
-                    break;
-
-        if fRc:
-            self.sCmdPath, self.sVer = checkWhich('xcodebuild');
-            if self.sCmdPath: # Note: Does not emit a version.
-                g_oEnv.set('VBOX_WITH_EVEN_NEWER_XCODE', '1');
-                return True;
-
-        self.printError('CommandLineTools not found.');
+        self.printError('No usable Xcode or Command Line Tools installation found; use --with-xcode-path or DEVELOPER_DIR');
         return False;
+
 
     def checkCallback_YASM(self):
         """
@@ -3602,6 +3615,7 @@ g_aoLibs = [
 #       Don't change without proper testing!
 # The naming of a tool must match our dev tools folders in order to be found there.
 g_aoTools = [
+    ToolCheck("xcode", asCmd = [], fnCallback = ToolCheck.checkCallback_XCode, aeTargets = [ BuildTarget.DARWIN ]),
     ToolCheck("kbuild", asCmd = [ "kbuild" ], fnCallback = ToolCheck.checkCallback_kBuild ),
     ToolCheck("devtools", asCmd = [ ], fnCallback = ToolCheck.checkCallback_devtools ),
     ToolCheck("clang", asCmd = [ "clang" ], fnCallback = ToolCheck.checkCallback_clang, aeTargets = [ BuildTarget.DARWIN ] ),
@@ -3627,7 +3641,6 @@ g_aoTools = [
     ToolCheck("python_modules", asCmd = [ ], fnCallback = ToolCheck.checkCallback_PythonModules,
               aeTargets = [ BuildTarget.DARWIN, BuildTarget.LINUX, BuildTarget.SOLARIS ],
               dictArgsToSetIfFailed = { 'config_tools_disable_python' : True }),
-    ToolCheck("xcode", asCmd = [], fnCallback = ToolCheck.checkCallback_XCode, aeTargets = [ BuildTarget.DARWIN ]),
     # Windows exclusive tools below (so that it can be invoked with --with-win-nsis-path, for instance).
     ToolCheck("win-sdk10", asCmd = [ ], fnCallback = ToolCheck.checkCallback_Win10SDK, aeTargets = [ BuildTarget.WINDOWS ] ),
     ToolCheck("win-ddk", asCmd = [ ], fnCallback = ToolCheck.checkCallback_WinDDK, aeTargets = [ BuildTarget.WINDOWS ] ),
@@ -3752,6 +3765,8 @@ rem\n""");
 
     w.write('KBUILD_DEVTOOLS');
     w.write('PATH_OUT_BASE');
+    if enmBuildTarget == BuildTarget.DARWIN and oEnv['DEVELOPER_DIR']:
+        w.write('DEVELOPER_DIR', shlex.quote(oEnv['DEVELOPER_DIR']));
 
     if g_oEnv['KBUILD_PATH']:
         oEnv.prependPath('PATH', os.path.join(g_oEnv['KBUILD_PATH'], 'bin', f'{g_enmHostOS}.{g_enmHostArch}'));
@@ -3927,10 +3942,91 @@ def testMain():
                 self.assertFalse(self.oTool.checkCallback_kBuild());
             self.assertNotIn('KBUILD_PATH', self.oEnv);
 
+    class tstAppleDeveloperTools(unittest.TestCase):
+        """Test Xcode and CLT discovery without invoking Apple tools."""
+        def setUp(self):
+            self.oTmp = tempfile.TemporaryDirectory();
+            self.addCleanup(self.oTmp.cleanup);
+            self.oEnv = EnvManager({'PATH': '/usr/bin'});
+            self.oTool = ToolCheck('xcode', enmBuildTarget=BuildTarget.DARWIN);
+            self.oTool.printError = mock.Mock();
+            self.oPatch = mock.patch.dict(globals(), {'g_oEnv': self.oEnv});
+            self.oPatch.start();
+            self.addCleanup(self.oPatch.stop);
+
+        def installTools(self, sRoot, fFullXcode):
+            sBin = os.path.join(sRoot, 'Toolchains', 'XcodeDefault.xctoolchain', 'usr', 'bin') if fFullXcode \
+                   else os.path.join(sRoot, 'usr', 'bin');
+            os.makedirs(sBin);
+            for sTool in ('clang', 'clang++', 'ld', 'ar', 'ranlib'):
+                sFile = os.path.join(sBin, sTool);
+                with open(sFile, 'w'):
+                    pass;
+                os.chmod(sFile, 0o700);
+            if fFullXcode:
+                sBinXcode = os.path.join(sRoot, 'usr', 'bin');
+                os.makedirs(sBinXcode);
+                with open(os.path.join(sBinXcode, 'xcodebuild'), 'w'):
+                    pass;
+            return sBin;
+
+        def checkInstallation(self, sRoot, fFullXcode):
+            sBin = self.installTools(sRoot, fFullXcode);
+            def query(asArgs, oEnv=None):
+                self.assertEqual(oEnv['DEVELOPER_DIR'], sRoot);
+                if '--find' in asArgs:
+                    return os.path.join(sBin, asArgs[-1]);
+                if asArgs[-1] == '-version':
+                    self.assertTrue(fFullXcode);
+                    return 'Xcode test';
+                if asArgs[-1] == '--version':
+                    return 'Apple clang test';
+                self.fail(f'Unexpected query: {asArgs}');
+            with mock.patch.dict(globals(), {'queryMacOSTool': query}):
+                self.assertTrue(self.oTool.checkCallback_XCode());
+            self.assertEqual(self.oEnv['DEVELOPER_DIR'], sRoot);
+            self.assertEqual(self.oEnv['VBOX_PATH_MACOSX_DEVEL_ROOT'], sRoot);
+
+        def testStandaloneCLT(self):
+            sRoot = os.path.join(self.oTmp.name, 'CommandLineTools');
+            self.oEnv.set('DEVELOPER_DIR', sRoot);
+            self.checkInstallation(sRoot, False);
+
+        def testFullXcodeBundle(self):
+            sApp = os.path.join(self.oTmp.name, 'Xcode Test.app');
+            self.oTool.sRootPath = sApp;
+            self.oEnv.set('DEVELOPER_DIR', '/other/Developer');
+            self.checkInstallation(os.path.join(sApp, 'Contents', 'Developer'), True);
+
+        def testInvalidExplicitPath(self):
+            self.oTool.sRootPath = os.path.join(self.oTmp.name, 'missing');
+            with mock.patch.dict(globals(), {'queryMacOSTool': mock.Mock()}) as oGlobals:
+                self.assertFalse(self.oTool.checkCallback_XCode());
+                oGlobals['queryMacOSTool'].assert_not_called();
+            self.assertIsNone(self.oEnv['DEVELOPER_DIR']);
+
+        def testSDKUsesSelectedDeveloper(self):
+            import plistlib;
+            sRoot = os.path.join(self.oTmp.name, 'Developer');
+            sSdk = os.path.join(sRoot, 'SDKs', 'MacOSX.sdk');
+            os.makedirs(sSdk);
+            with open(os.path.join(sSdk, 'SDKSettings.plist'), 'wb') as fh:
+                plistlib.dump({'Version': '27.3'}, fh);
+            self.oEnv.set('DEVELOPER_DIR', sRoot);
+            oSdk = ToolCheck('macossdk', enmBuildTarget=BuildTarget.DARWIN);
+            oQuery = mock.Mock(return_value=sSdk);
+            oArgs = argparse.Namespace(config_macos_sdk_path=None);
+            with mock.patch.dict(globals(), {'g_oArgs': oArgs, 'queryMacOSTool': oQuery}):
+                self.assertTrue(oSdk.checkCallback_MacOSSDK());
+            oQuery.assert_called_once_with(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'], self.oEnv.env);
+            self.assertEqual(self.oEnv['VBOX_PATH_MACOSX_SDK'], sSdk);
+            self.assertEqual(self.oEnv['VBOX_PATH_MACOSX_SDK_ROOT'], os.path.dirname(sSdk));
+
     oTstSuite = unittest.TestSuite();
     oTstSuite.addTests(unittest.TestLoader().loadTestsFromTestCase(tstGetVersionFromString));
     oTstSuite.addTests(unittest.TestLoader().loadTestsFromTestCase(tstFindFiles));
     oTstSuite.addTests(unittest.TestLoader().loadTestsFromTestCase(tstKBuildBootstrap));
+    oTstSuite.addTests(unittest.TestLoader().loadTestsFromTestCase(tstAppleDeveloperTools));
     oTstSuiteRes = unittest.TextTestRunner(verbosity=2).run(oTstSuite);
     return 0 if oTstSuiteRes.wasSuccessful() else 1;
 
@@ -4217,7 +4313,7 @@ def main():
     #
     aOsTools = {
         BuildTarget.LINUX:   [ 'pkg-config', 'gcc', 'make', 'xsltproc' ],
-        BuildTarget.DARWIN:  [ 'pkg-config', 'clang', 'make', 'xsltproc' ],
+        BuildTarget.DARWIN:  [ 'pkg-config', 'make', 'xsltproc' ],
         BuildTarget.WINDOWS: [ ], # Done via own callbacks in the ToolCheck class down below.
         BuildTarget.SOLARIS: [ 'pkg-config', 'gcc', 'gmake' ]
     };
@@ -4398,7 +4494,7 @@ def main():
         # macOS
         #
         # Sets the macOS SDK path.
-        lambda env: { 'VBOX_PATH_MACOSX_SDK_ROOT': g_oArgs.config_macos_sdk_path } if g_oArgs.config_macos_sdk_path else {},
+        # The SDK check sets the SDK root to the parent of the selected SDK.
     ];
     g_oEnv.transform(aEnvTransformations);
 
